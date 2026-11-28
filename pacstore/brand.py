@@ -26,6 +26,6 @@ def get_brand() -> BrandConfig:
         is_winx=False,
         app_name="PacStore",
         binary_name="pacstore",
-        subtitle="Arch Linux Package & AUR Manager",
+        subtitle="Arch, AUR & Flatpak Store",
         accent_color="#3daee9",
     )

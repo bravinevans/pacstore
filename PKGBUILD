@@ -9,6 +9,7 @@ depends=('python' 'python-pyqt6' 'polkit' 'pacman-contrib' 'archlinux-appstream-
 optdepends=(
     'paru: AUR build and install support'
     'yay: AUR build and install support'
+    'flatpak: Flatpak and Flathub application support'
 )
 
 package() {

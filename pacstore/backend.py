@@ -12,9 +12,10 @@ from PyQt6.QtCore import QThread, pyqtSignal
 class PackageInfo:
     name: str
     version: str
-    repo: str
+    repo: str  # core, extra, multilib, AUR, Flatpak
     description: str
     installed: bool = False
+    pkg_id: str = ""  # Flatpak reverse-DNS ID (e.g. org.mozilla.firefox) or package name
     url: str = ""
     licenses: str = ""
     size: str = ""
@@ -36,6 +37,35 @@ FEATURED_CATALOG = [
 ]
 
 
+
+COMPANION_BUNDLES: dict[str, list[str]] = {
+    "tor": ["torbrowser-launcher"],
+    "torbrowser-launcher": ["tor"],
+    "libvirt": ["virt-manager", "qemu-desktop", "dnsmasq", "iptables-nft"],
+    "qemu-desktop": ["libvirt", "virt-manager", "dnsmasq"],
+    "docker": ["docker-compose", "docker-buildx"],
+    "bluez": ["bluez-utils"],
+    "wine": ["winetricks", "wine-mono", "wine-gecko"],
+    "lutris": ["wine", "winetricks", "gamemode"],
+    "steam": ["gamemode", "lib32-vulkan-icd-loader"],
+    "obs-studio": ["v4l2loopback-dkms"],
+    "nginx": ["certbot", "certbot-nginx"],
+}
+
+
+def resolve_install_bundle(pkg: PackageInfo) -> list[str]:
+    """Return [pkg.name] plus any missing essential companion packages."""
+    installed = get_installed_set()
+    bundle = [pkg.name]
+    for extra in COMPANION_BUNDLES.get(pkg.name, []):
+        if extra not in installed and extra not in bundle:
+            # Only add if it exists in official repos
+            check = subprocess.run(["pacman", "-Si", extra], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if check.returncode == 0:
+                bundle.append(extra)
+    return bundle
+
+
 def detect_helper() -> str | None:
     for helper in ("paru", "yay"):
         if shutil.which(helper):
@@ -43,10 +73,28 @@ def detect_helper() -> str | None:
     return None
 
 
+def has_flatpak() -> bool:
+    return shutil.which("flatpak") is not None
+
+
 def get_installed_set() -> set[str]:
     try:
         out = subprocess.check_output(["pacman", "-Qq"], text=True, stderr=subprocess.DEVNULL)
         return set(out.splitlines())
+    except Exception:
+        return set()
+
+
+def get_installed_flatpak_ids() -> set[str]:
+    if not has_flatpak():
+        return set()
+    try:
+        out = subprocess.check_output(
+            ["flatpak", "list", "--app", "--columns=application"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        return {line.strip() for line in out.splitlines() if line.strip()}
     except Exception:
         return set()
 
@@ -72,6 +120,7 @@ def get_featured_packages() -> list[PackageInfo]:
                 repo=repo,
                 description=desc,
                 installed=name in installed,
+                pkg_id=name,
             )
         )
     return items
@@ -101,6 +150,7 @@ def get_explicit_installed() -> list[PackageInfo]:
                         repo="local",
                         description=meta.get("Description", ""),
                         installed=name in installed_set,
+                        pkg_id=name,
                         url=meta.get("URL", ""),
                         licenses=meta.get("Licenses", ""),
                         size=meta.get("Installed Size", ""),
@@ -110,7 +160,35 @@ def get_explicit_installed() -> list[PackageInfo]:
                 )
     except Exception:
         pass
-    return sorted(results, key=lambda p: p.name)
+
+    if has_flatpak():
+        try:
+            out = subprocess.check_output(
+                ["flatpak", "list", "--app", "--columns=name,application,version,description"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            for line in out.splitlines():
+                cols = line.split("\t")
+                if len(cols) >= 2:
+                    fname = cols[0].strip()
+                    app_id = cols[1].strip()
+                    ver = cols[2].strip() if len(cols) > 2 else "flatpak"
+                    desc = cols[3].strip() if len(cols) > 3 else app_id
+                    results.append(
+                        PackageInfo(
+                            name=fname or app_id,
+                            version=ver or "flatpak",
+                            repo="Flatpak",
+                            description=desc,
+                            installed=True,
+                            pkg_id=app_id,
+                        )
+                    )
+        except Exception:
+            pass
+
+    return sorted(results, key=lambda p: p.name.lower())
 
 
 def search_official(query: str, installed_set: set[str]) -> tuple[list[PackageInfo], str | None]:
@@ -135,6 +213,7 @@ def search_official(query: str, installed_set: set[str]) -> tuple[list[PackageIn
                         repo=repo,
                         description=desc,
                         installed=name in installed_set,
+                        pkg_id=name,
                     )
                 )
                 i += 2
@@ -150,12 +229,12 @@ def search_aur(query: str, installed_set: set[str]) -> tuple[list[PackageInfo], 
     encoded = urllib.parse.quote(query)
     url = f"https://aur.archlinux.org/rpc/v5/search/{encoded}"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.2"})
+        req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.3"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             if data.get("type") == "error":
                 return results, f"AUR RPC error: {data.get('error', 'unknown')}"
-            for item in data.get("results", [])[:60]:
+            for item in data.get("results", [])[:50]:
                 name = item.get("Name", "")
                 results.append(
                     PackageInfo(
@@ -164,6 +243,7 @@ def search_aur(query: str, installed_set: set[str]) -> tuple[list[PackageInfo], 
                         repo="AUR",
                         description=item.get("Description") or "",
                         installed=name in installed_set,
+                        pkg_id=name,
                         url=item.get("URL") or "",
                         maintainer=item.get("Maintainer") or "Orphan",
                     )
@@ -173,7 +253,73 @@ def search_aur(query: str, installed_set: set[str]) -> tuple[list[PackageInfo], 
         return results, f"AUR search failed: {e}"
 
 
+def search_flatpak(query: str, installed_fp_ids: set[str]) -> tuple[list[PackageInfo], str | None]:
+    results: list[PackageInfo] = []
+    if not has_flatpak():
+        return results, None
+    try:
+        proc = subprocess.run(
+            ["flatpak", "search", "--columns=name,application,version,remotes,description", query],
+            text=True,
+            capture_output=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return results, None
+        for line in proc.stdout.splitlines()[:35]:
+            cols = line.split("\t")
+            if len(cols) >= 2:
+                fname = cols[0].strip()
+                app_id = cols[1].strip()
+                if not app_id or app_id == "Application ID":
+                    continue
+                ver = cols[2].strip() if len(cols) > 2 else "latest"
+                remote = cols[3].strip() if len(cols) > 3 else "flathub"
+                desc = cols[4].strip() if len(cols) > 4 else app_id
+                results.append(
+                    PackageInfo(
+                        name=fname or app_id,
+                        version=ver or "latest",
+                        repo="Flatpak",
+                        description=f"[{remote}] {desc}",
+                        installed=app_id in installed_fp_ids,
+                        pkg_id=app_id,
+                        maintainer=remote,
+                    )
+                )
+        return results, None
+    except Exception as e:
+        return results, f"Flatpak search failed: {e}"
+
+
 def fetch_package_details(pkg: PackageInfo) -> PackageInfo:
+    if pkg.repo == "Flatpak":
+        if has_flatpak():
+            try:
+                target_id = pkg.pkg_id or pkg.name
+                out = subprocess.check_output(
+                    ["flatpak", "remote-info", "flathub", target_id],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+                for line in out.splitlines():
+                    if ":" in line:
+                        k, v = line.split(":", 1)
+                        k = k.strip()
+                        v = v.strip()
+                        if k == "Version":
+                            pkg.version = v
+                        elif k == "License":
+                            pkg.licenses = v
+                        elif k == "Installed":
+                            pkg.size = v
+                        elif k == "Origin":
+                            pkg.maintainer = v
+                pkg.url = f"https://flathub.org/apps/{target_id}"
+            except Exception:
+                pkg.url = f"https://flathub.org/apps/{pkg.pkg_id or pkg.name}"
+        return pkg
+
     if pkg.repo != "AUR":
         try:
             out = subprocess.check_output(["pacman", "-Si", pkg.name], text=True, stderr=subprocess.DEVNULL)
@@ -194,7 +340,7 @@ def fetch_package_details(pkg: PackageInfo) -> PackageInfo:
         encoded = urllib.parse.quote(pkg.name)
         url = f"https://aur.archlinux.org/rpc/v5/info?arg[]={encoded}"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.3"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 items = data.get("results", [])
@@ -213,7 +359,7 @@ def fetch_pkgbuild(pkg_name: str) -> str:
     encoded = urllib.parse.quote(pkg_name)
     url = f"https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h={encoded}"
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.2"})
+        req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.3"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.read().decode("utf-8", errors="replace")
     except Exception as e:
@@ -248,6 +394,7 @@ def check_pending_updates() -> list[PackageInfo]:
                             repo="official",
                             description=f"Update available ({old_ver} -> {new_ver})",
                             installed=True,
+                            pkg_id=name,
                         )
                     )
                     seen.add(name)
@@ -262,7 +409,7 @@ def check_pending_updates() -> list[PackageInfo]:
             batch = names[i : i + 100]
             qs = "&".join(f"arg[]={urllib.parse.quote(n)}" for n in batch)
             url = f"https://aur.archlinux.org/rpc/v5/info?{qs}"
-            req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "PacStore/0.3"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 for item in data.get("results", []):
@@ -277,13 +424,42 @@ def check_pending_updates() -> list[PackageInfo]:
                                 repo="AUR",
                                 description=item.get("Description") or f"AUR update ({local_ver} -> {remote_ver})",
                                 installed=True,
+                                pkg_id=name,
                             )
                         )
                         seen.add(name)
     except Exception:
         pass
 
-    return sorted(updates, key=lambda p: (p.repo == "AUR", p.name))
+    if has_flatpak():
+        try:
+            out = subprocess.check_output(
+                ["flatpak", "remote-ls", "--updates", "--columns=name,application,version"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            for line in out.splitlines():
+                cols = line.split("\t")
+                if len(cols) >= 2:
+                    fname = cols[0].strip()
+                    app_id = cols[1].strip()
+                    ver = cols[2].strip() if len(cols) > 2 else "update"
+                    if app_id and app_id not in seen:
+                        updates.append(
+                            PackageInfo(
+                                name=fname or app_id,
+                                version=ver,
+                                repo="Flatpak",
+                                description=f"Flatpak update available ({app_id})",
+                                installed=True,
+                                pkg_id=app_id,
+                            )
+                        )
+                        seen.add(app_id)
+        except Exception:
+            pass
+
+    return sorted(updates, key=lambda p: (p.repo != "official", p.name.lower()))
 
 
 class FeaturedWorker(QThread):
@@ -305,11 +481,13 @@ class SearchWorker(QThread):
         if not self.query:
             self.results_ready.emit(get_explicit_installed(), "")
             return
+        fp_installed = get_installed_flatpak_ids()
         official, err_pac = search_official(self.query, installed)
         aur, err_aur = search_aur(self.query, installed)
-        combined = official + aur
-        combined.sort(key=lambda p: (p.name != self.query, p.repo == "AUR", len(p.name)))
-        errors = "; ".join(e for e in (err_pac, err_aur) if e)
+        fp, err_fp = search_flatpak(self.query, fp_installed)
+        combined = official + aur + fp
+        combined.sort(key=lambda p: (p.name.lower() != self.query.lower(), p.repo == "Flatpak", p.repo == "AUR", len(p.name)))
+        errors = "; ".join(e for e in (err_pac, err_aur, err_fp) if e)
         self.results_ready.emit(combined, errors)
 
 
@@ -344,18 +522,18 @@ class UpdatesWorker(QThread):
 
 class CommandWorker(QThread):
     log_line = pyqtSignal(str)
-    progress_changed = pyqtSignal(str, int, str)  # pkg_name, percent (0-100), label
-    finished = pyqtSignal(str, bool, str)  # pkg_name, success, message
+    progress_changed = pyqtSignal(str, int, str)
+    finished = pyqtSignal(str, bool, str)
 
-    def __init__(self, cmd: list[str], title: str, pkg_name: str = ""):
+    def __init__(self, cmd: list[str], title: str, pkg_key: str = ""):
         super().__init__()
         self.cmd = cmd
         self.title = title
-        self.pkg_name = pkg_name
+        self.pkg_key = pkg_key
 
     def run(self):
         pct = 8
-        self.progress_changed.emit(self.pkg_name, pct, "Authenticating...")
+        self.progress_changed.emit(self.pkg_key, pct, "Preparing...")
         self.log_line.emit(f"$ {' '.join(self.cmd)}")
         pct_re = re.compile(r"(\d{1,3})%")
 
@@ -376,37 +554,34 @@ class CommandWorker(QThread):
                 m = pct_re.search(line)
                 parsed_pct = int(m.group(1)) if m else None
 
-                if "synchronizing" in low or "resolving" in low or "checking dependencies" in low:
+                if "synchronizing" in low or "resolving" in low or "looking for matches" in low:
                     pct = max(pct, 18)
-                    self.progress_changed.emit(self.pkg_name, pct, "Preparing...")
+                    self.progress_changed.emit(self.pkg_key, pct, "Resolving...")
                 elif "downloading" in low or "retrieving" in low:
                     if parsed_pct is not None:
-                        pct = max(pct, min(65, 20 + int(parsed_pct * 0.45)))
+                        pct = max(pct, min(68, 20 + int(parsed_pct * 0.48)))
                     else:
-                        pct = max(pct, 32)
-                    self.progress_changed.emit(self.pkg_name, pct, f"Downloading ({pct}%)...")
+                        pct = max(pct, 34)
+                    self.progress_changed.emit(self.pkg_key, pct, f"Downloading ({pct}%)...")
                 elif "starting build()" in low or "compiling" in low or "building" in low:
-                    pct = max(pct, 68)
-                    self.progress_changed.emit(self.pkg_name, pct, "Building package...")
-                elif "packaging" in low or "compressing package" in low:
-                    pct = max(pct, 82)
-                    self.progress_changed.emit(self.pkg_name, pct, "Packaging...")
-                elif "installing" in low or "upgrading" in low or "removing" in low:
+                    pct = max(pct, 70)
+                    self.progress_changed.emit(self.pkg_key, pct, "Building...")
+                elif "installing" in low or "upgrading" in low or "removing" in low or "uninstalling" in low:
                     if parsed_pct is not None:
                         pct = max(pct, min(98, 80 + int(parsed_pct * 0.18)))
                     else:
                         pct = max(pct, 90)
-                    self.progress_changed.emit(self.pkg_name, pct, f"Installing ({pct}%)...")
+                    self.progress_changed.emit(self.pkg_key, pct, f"Applying ({pct}%)...")
 
             proc.wait()
             ok = proc.returncode == 0
             if ok:
-                self.progress_changed.emit(self.pkg_name, 100, "Done")
+                self.progress_changed.emit(self.pkg_key, 100, "Done")
             self.finished.emit(
-                self.pkg_name,
+                self.pkg_key,
                 ok,
                 f"{self.title} completed" if ok else f"{self.title} failed (code {proc.returncode})",
             )
         except Exception as e:
             self.log_line.emit(str(e))
-            self.finished.emit(self.pkg_name, False, f"Error: {e}")
+            self.finished.emit(self.pkg_key, False, f"Error: {e}")
