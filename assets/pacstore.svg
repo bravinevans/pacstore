@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1e2329"/>
+      <stop offset="100%" stop-color="#121519"/>
+    </linearGradient>
+    <linearGradient id="topFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#1793d1"/>
+    </linearGradient>
+    <linearGradient id="leftFace" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1793d1"/>
+      <stop offset="100%" stop-color="#0f6694"/>
+    </linearGradient>
+    <linearGradient id="rightFace" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)" stroke="#2e353e" stroke-width="3"/>
+  <!-- Top Isometric Face -->
+  <polygon points="64,26 98,45 64,64 30,45" fill="url(#topFace)"/>
+  <!-- Left Face -->
+  <polygon points="30,45 64,64 64,102 30,83" fill="url(#leftFace)"/>
+  <!-- Right Face -->
+  <polygon points="98,45 64,64 64,102 98,83" fill="url(#rightFace)"/>
+  <!-- Crisp Seam Lines -->
+  <polyline points="30,45 64,64 98,45" fill="none" stroke="#e0f2fe" stroke-width="2.5" stroke-linejoin="round" opacity="0.85"/>
+  <line x1="64" y1="64" x2="64" y2="102" stroke="#bae6fd" stroke-width="2.5" stroke-linecap="round" opacity="0.85"/>
+  <!-- Downward Install Arrow Accent on Top Face -->
+  <path d="M64 36V51M58 46L64 52L70 46" fill="none" stroke="#0c1926" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
