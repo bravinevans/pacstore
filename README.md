@@ -52,7 +52,7 @@ pacstore/
 ## Installation (Arch Linux)
 
 ```bash
-git clone [https://github.com/bravinevans/pacstore.git](https://github.com/bravinevans/pacstore.git)
+git clone https://github.com/bravinevans/pacstore.git
 cd pacstore
 makepkg -si
 ```
